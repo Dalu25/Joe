@@ -2235,65 +2235,77 @@
             const pageW = doc.internal.pageSize.getWidth();
             const pageH = doc.internal.pageSize.getHeight();
             const m = PDF_STYLE.margin;
+            const width = pageW - 2 * m;
             const s = summarize(list);
             const accSel = document.getElementById('histAccount');
             const scope = accSel.options[accSel.selectedIndex] ? accSel.options[accSel.selectedIndex].text : 'All Accounts';
             const from = document.getElementById('histFrom').value, to = document.getElementById('histTo').value;
             const range = (from || to) ? `${from || 'start'} to ${to || 'latest'}` : 'All time';
-            const subtitle = `${scope} · ${range} · ${s.n} trades · Net P&L ${fmtMoney(s.pnl)} · ${fmtR(s.r)} · Win rate ${s.wr.toFixed(1)}%`;
-            let y = pdfStart(doc, 'Trade History', subtitle);
+            let y = pdfStart(doc, 'Trade History', `${scope} · ${range}`);
+
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...PDF_STYLE.ink);
+            doc.text(`Trades: ${s.n}     Net P&L: ${fmtMoneyFull(s.pnl)}     Total R: ${fmtR(s.r)}     Win rate: ${s.wr.toFixed(1)}%`, m, y);
+            y += 28;
 
             const accName = t => { const acc = accounts.find(a => a.id === t.accountId); return acc ? acc.name : '-'; };
             const outcomeLabel = t => t.outcome === 'win' ? 'Win' : (t.outcome === 'loss' ? 'Loss' : 'BE');
+            const riskText = t => (t.riskAmount !== null && t.riskAmount !== undefined && t.riskAmount !== '' && !isNaN(t.riskAmount)) ? fmtMoneyFull(t.riskAmount) : '-';
             const cols = [
-                { h: 'Date', w: 62, v: t => t.date || '-' },
-                { h: 'Account', w: 96, v: accName },
-                { h: 'Symbol', w: 56, v: t => t.symbol || '-' },
-                { h: 'Session', w: 52, v: t => t.session || '-' },
-                { h: 'Type', w: 44, v: t => t.isSignal ? 'Signal' : (t.isMe ? 'Me' : '-') },
-                { h: 'Outcome', w: 52, v: outcomeLabel },
-                { h: 'Risk', w: 58, v: t => (t.riskAmount !== null && t.riskAmount !== undefined && t.riskAmount !== '' && !isNaN(t.riskAmount)) ? fmtMoney(t.riskAmount) : '-' },
-                { h: 'R:R', w: 46, v: t => hasRValue(t) ? `${t.rr}R` : 'No risk' },
-                { h: 'P&L', w: 66, v: t => fmtMoney(t.pnl) },
-                { h: 'Tags', w: 160, v: t => (t.tags || []).join(', ') || '-' }
+                { h: 'Date', w: 74, v: t => t.date || '-' },
+                { h: 'Account', w: 110, v: accName },
+                { h: 'Symbol', w: 74, v: t => t.symbol || '-' },
+                { h: 'Session', w: 66, v: t => t.session || '-' },
+                { h: 'Type', w: 60, v: t => t.isSignal ? 'Signal' : (t.isMe ? 'Me' : '-') },
+                { h: 'Outcome', w: 66, v: outcomeLabel },
+                { h: 'Risk', w: 80, v: riskText },
+                { h: 'R:R', w: 66, v: t => hasRValue(t) ? `${t.rr}R` : 'No risk' },
+                { h: 'P&L', w: 96, v: t => fmtMoneyFull(t.pnl) }
             ];
             const drawHeader = () => {
                 let x = m;
                 doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...PDF_STYLE.muted);
                 cols.forEach(c => { doc.text(c.h, x, y); x += c.w; });
-                y += 6; doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y, pageW - m, y); y += 13;
+                y += 8; doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y, pageW - m, y); y += 16;
             };
-            const newPageIfNeeded = need => {
-                if (y + need > pageH - 40) { doc.addPage(); y = PDF_STYLE.top; drawHeader(); }
+            // Detail lines under each trade: { text, url? } where url renders as a clickable "link"
+            const detailLinesFor = t => {
+                const lines = [];
+                if (t.tags && t.tags.length) lines.push({ text: `Tags: ${t.tags.join(', ')}` });
+                if (t.note && String(t.note).trim()) {
+                    doc.splitTextToSize(String(t.note).trim().replace(/\s*\n\s*/g, ' '), width).forEach(line => lines.push({ text: line }));
+                }
+                if (t.link) lines.push({ text: 'Chart: ', url: t.link });
+                if (t.notionLink) lines.push({ text: 'Notion: ', url: t.notionLink });
+                return lines;
             };
 
             drawHeader();
             if (!list.length) {
                 doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...PDF_STYLE.muted);
-                doc.text('No trades', m, y);
+                doc.text('No trades in this period', m, y);
             }
             list.forEach(t => {
-                const noteLines = [];
-                if (t.note && String(t.note).trim()) noteLines.push(...doc.splitTextToSize(String(t.note).replace(/\r/g, ''), pageW - 2 * m - 16));
-                if (t.link) noteLines.push(`Chart: ${t.link}`);
-                if (t.notionLink) noteLines.push(`Notion: ${t.notionLink}`);
-                const noteH = noteLines.length ? noteLines.length * 11 + 6 : 0;
-                newPageIfNeeded(16 + noteH + 6);
+                const details = detailLinesFor(t);
+                const need = 14 + details.length * 11 + 16;
+                if (y + need > pageH - 45) { doc.addPage(); y = PDF_STYLE.top; drawHeader(); }
 
                 let x = m;
-                doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...PDF_STYLE.ink);
-                cols.forEach(c => {
-                    const txt = doc.splitTextToSize(String(c.v(t)), c.w - 6)[0] || '';
-                    doc.text(txt, x, y);
-                    x += c.w;
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(...PDF_STYLE.ink);
+                cols.forEach(c => { doc.text(doc.splitTextToSize(String(c.v(t)), c.w - 8)[0] || '', x, y); x += c.w; });
+                y += 14;
+                details.forEach(line => {
+                    doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...PDF_STYLE.muted);
+                    doc.text(line.text, m, y);
+                    if (line.url) {
+                        const lx = m + doc.getTextWidth(line.text);
+                        doc.setTextColor(40, 90, 200);
+                        doc.textWithLink('link', lx, y, { url: line.url });
+                    }
+                    y += 11;
                 });
-                y += 16;
-                if (noteLines.length) {
-                    doc.setFontSize(8.5); doc.setTextColor(...PDF_STYLE.muted);
-                    noteLines.forEach(line => { doc.text(line, m + 16, y); y += 11; });
-                    y += 6;
-                }
-                doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y - 3, pageW - m, y - 3);
+                y += 5;
+                doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y, pageW - m, y);
+                y += 10;
             });
             pdfFinish(doc, `trade-history-${getCurrentTradingDayEST()}.pdf`);
         }

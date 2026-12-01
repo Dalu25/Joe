@@ -932,6 +932,7 @@
                     <button type="button" data-mode="trades" class="active" onclick="histSetMode('trades')">Trades</button>
                     <button type="button" data-mode="daily" onclick="histSetMode('daily')">Daily</button>
                 </div>
+                <button class="btn btn-outline" type="button" onclick="histExportPDF()" style="padding:0.5rem 0.9rem; min-height:36px; border-radius:999px; font-size:0.78rem; flex-shrink:0;">Export PDF</button>
             </div>
             <div class="table-container">
                 <table>
@@ -2224,6 +2225,77 @@
                     <button class="btn btn-outline" type="button" ${hist.page <= 1 ? 'disabled' : ''} onclick="histPage(${hist.page - 1})">Prev</button>
                     <button class="btn btn-outline" type="button" ${hist.page >= pages ? 'disabled' : ''} onclick="histPage(${hist.page + 1})">Next</button>
                 </div>`;
+        }
+
+        // ---- History PDF export (filtered trades, with details) ----
+        function histExportPDF() {
+            if (!window.jspdf) { alert('The PDF library did not load. Check your connection.'); return; }
+            const list = [...histFilteredTrades()].sort((a, b) => (a.date + (a.createdAt || '')).localeCompare(b.date + (b.createdAt || '')));
+            const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'letter', orientation: 'landscape' });
+            const pageW = doc.internal.pageSize.getWidth();
+            const pageH = doc.internal.pageSize.getHeight();
+            const m = PDF_STYLE.margin;
+            const s = summarize(list);
+            const accSel = document.getElementById('histAccount');
+            const scope = accSel.options[accSel.selectedIndex] ? accSel.options[accSel.selectedIndex].text : 'All Accounts';
+            const from = document.getElementById('histFrom').value, to = document.getElementById('histTo').value;
+            const range = (from || to) ? `${from || 'start'} to ${to || 'latest'}` : 'All time';
+            const subtitle = `${scope} · ${range} · ${s.n} trades · Net P&L ${fmtMoney(s.pnl)} · ${fmtR(s.r)} · Win rate ${s.wr.toFixed(1)}%`;
+            let y = pdfStart(doc, 'Trade History', subtitle);
+
+            const accName = t => { const acc = accounts.find(a => a.id === t.accountId); return acc ? acc.name : '-'; };
+            const outcomeLabel = t => t.outcome === 'win' ? 'Win' : (t.outcome === 'loss' ? 'Loss' : 'BE');
+            const cols = [
+                { h: 'Date', w: 62, v: t => t.date || '-' },
+                { h: 'Account', w: 96, v: accName },
+                { h: 'Symbol', w: 56, v: t => t.symbol || '-' },
+                { h: 'Session', w: 52, v: t => t.session || '-' },
+                { h: 'Type', w: 44, v: t => t.isSignal ? 'Signal' : (t.isMe ? 'Me' : '-') },
+                { h: 'Outcome', w: 52, v: outcomeLabel },
+                { h: 'Risk', w: 58, v: t => (t.riskAmount !== null && t.riskAmount !== undefined && t.riskAmount !== '' && !isNaN(t.riskAmount)) ? fmtMoney(t.riskAmount) : '-' },
+                { h: 'R:R', w: 46, v: t => hasRValue(t) ? `${t.rr}R` : 'No risk' },
+                { h: 'P&L', w: 66, v: t => fmtMoney(t.pnl) },
+                { h: 'Tags', w: 160, v: t => (t.tags || []).join(', ') || '-' }
+            ];
+            const drawHeader = () => {
+                let x = m;
+                doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(...PDF_STYLE.muted);
+                cols.forEach(c => { doc.text(c.h, x, y); x += c.w; });
+                y += 6; doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y, pageW - m, y); y += 13;
+            };
+            const newPageIfNeeded = need => {
+                if (y + need > pageH - 40) { doc.addPage(); y = PDF_STYLE.top; drawHeader(); }
+            };
+
+            drawHeader();
+            if (!list.length) {
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...PDF_STYLE.muted);
+                doc.text('No trades', m, y);
+            }
+            list.forEach(t => {
+                const noteLines = [];
+                if (t.note && String(t.note).trim()) noteLines.push(...doc.splitTextToSize(String(t.note).replace(/\r/g, ''), pageW - 2 * m - 16));
+                if (t.link) noteLines.push(`Chart: ${t.link}`);
+                if (t.notionLink) noteLines.push(`Notion: ${t.notionLink}`);
+                const noteH = noteLines.length ? noteLines.length * 11 + 6 : 0;
+                newPageIfNeeded(16 + noteH + 6);
+
+                let x = m;
+                doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...PDF_STYLE.ink);
+                cols.forEach(c => {
+                    const txt = doc.splitTextToSize(String(c.v(t)), c.w - 6)[0] || '';
+                    doc.text(txt, x, y);
+                    x += c.w;
+                });
+                y += 16;
+                if (noteLines.length) {
+                    doc.setFontSize(8.5); doc.setTextColor(...PDF_STYLE.muted);
+                    noteLines.forEach(line => { doc.text(line, m + 16, y); y += 11; });
+                    y += 6;
+                }
+                doc.setDrawColor(...PDF_STYLE.rule); doc.line(m, y - 3, pageW - m, y - 3);
+            });
+            pdfFinish(doc, `trade-history-${getCurrentTradingDayEST()}.pdf`);
         }
 
         // ---- Account performance comparison ----
